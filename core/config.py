@@ -8,6 +8,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+DEFAULT_APPROVAL_TIMEOUT_SECONDS = 120
+MAX_APPROVAL_TIMEOUT_SECONDS = 3600
+
 
 def _int_env(name: str, default: int) -> int:
     value = os.getenv(name)
@@ -31,6 +34,7 @@ class Settings:
     tts_rate: str
     history_limit: int
     tool_loop_limit: int
+    approval_timeout_seconds: int
     google_credentials_path: Path
     google_token_path: Path
 
@@ -48,6 +52,17 @@ class Settings:
         tool_loop_limit = int(values.get("LEO_TOOL_LOOP_LIMIT", "4"))
         if tool_loop_limit < 1:
             raise ValueError("LEO_TOOL_LOOP_LIMIT must be positive")
+        approval_timeout_seconds = int(
+            values.get(
+                "LEO_APPROVAL_TIMEOUT_SECONDS",
+                str(DEFAULT_APPROVAL_TIMEOUT_SECONDS),
+            )
+        )
+        if not 1 <= approval_timeout_seconds <= MAX_APPROVAL_TIMEOUT_SECONDS:
+            raise ValueError(
+                "LEO_APPROVAL_TIMEOUT_SECONDS must be between 1 and "
+                f"{MAX_APPROVAL_TIMEOUT_SECONDS}"
+            )
         return cls(
             model=values.get("LEO_OLLAMA_MODEL", "llama3.2"),
             ollama_url=values.get("LEO_OLLAMA_URL", "http://127.0.0.1:11434"),
@@ -59,6 +74,7 @@ class Settings:
             tts_rate=values.get("LEO_TTS_RATE", "+0%"),
             history_limit=history_limit,
             tool_loop_limit=tool_loop_limit,
+            approval_timeout_seconds=approval_timeout_seconds,
             google_credentials_path=Path(
                 values.get("LEO_GOOGLE_CREDENTIALS", "credentials.json")
             ).expanduser(),

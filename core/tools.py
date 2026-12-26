@@ -10,6 +10,15 @@ from email.mime.text import MIMEText
 from urllib.parse import quote
 
 import requests
+from core.approval import (
+    ApprovalAction,
+    ApprovalTimedOut,
+    ApprovalUnavailable,
+    CalendarEventAction,
+    EmailAction,
+    request_approval,
+)
+
 try:
     from langchain_core.tools import tool
 except ImportError:
@@ -51,6 +60,18 @@ APP_MAP = {
 }
 
 
+def _approval_error(
+    action: ApprovalAction, unavailable: str, declined: str, timed_out: str
+) -> str | None:
+    try:
+        approved = request_approval(action)
+    except ApprovalTimedOut:
+        return timed_out
+    except ApprovalUnavailable:
+        return unavailable
+    return None if approved else declined
+
+
 @tool
 def check_calendar(time_range: str = "today") -> str:
     """Check calendar for today, tomorrow, or this week."""
@@ -86,7 +107,7 @@ def check_calendar(time_range: str = "today") -> str:
 
 @tool
 def schedule_meeting(title: str, start_time: str, attendees: str = "", duration_minutes: int = 60) -> str:
-    """Schedule a calendar event after the user confirms its details."""
+    """Create a calendar event after application UI approval."""
     if not title.strip() or duration_minutes < 1 or duration_minutes > 1440:
         return "Please provide a title and a duration between 1 and 1440 minutes."
     try:
@@ -96,43 +117,65 @@ def schedule_meeting(title: str, start_time: str, attendees: str = "", duration_
     emails = [item.strip() for item in attendees.split(",") if item.strip()]
     if any(not EMAIL_RE.fullmatch(email) for email in emails):
         return "One or more attendee email addresses are invalid."
+    action = CalendarEventAction(
+        title=title.strip(),
+        start_time=start.isoformat(),
+        end_time=(start + timedelta(minutes=duration_minutes)).isoformat(),
+        attendees=tuple(emails),
+    )
+    approval_error = _approval_error(
+        action,
+        "Calendar event was not created because the approval UI is unavailable.",
+        "Calendar event was not created because approval was declined.",
+        "Calendar event was not created because approval timed out.",
+    )
+    if approval_error:
+        return approval_error
     try:
         if build is None:
             return "Google integration dependencies are not installed."
         service = build("calendar", "v3", credentials=get_google_credentials())
-        end = start + timedelta(minutes=duration_minutes)
         body = {
-            "summary": title.strip(),
-            "start": {"dateTime": start.isoformat()},
-            "end": {"dateTime": end.isoformat()},
+            "summary": action.title,
+            "start": {"dateTime": action.start_time},
+            "end": {"dateTime": action.end_time},
         }
-        if emails:
-            body["attendees"] = [{"email": email} for email in emails]
+        if action.attendees:
+            body["attendees"] = [{"email": email} for email in action.attendees]
         created = service.events().insert(calendarId="primary", body=body).execute()
-        return f"'{title.strip()}' scheduled successfully. Link: {created.get('htmlLink', 'available in Calendar')}."
+        return f"'{action.title}' scheduled successfully. Link: {created.get('htmlLink', 'available in Calendar')}."
     except Exception:
         return "I couldn't schedule that meeting. Check Google credentials and permissions."
 
 
 @tool
 def send_email(to: str, subject: str, body: str) -> str:
-    """Send an email only after the user confirms recipient, subject, and body."""
+    """Send an email only after approval in Leo's application UI."""
     recipients = [item.strip() for item in to.split(",") if item.strip()]
     if not recipients or any(not EMAIL_RE.fullmatch(email) for email in recipients):
         return "Please provide valid recipient email addresses."
     if not subject.strip() or not body.strip():
         return "Email subject and body cannot be empty."
+    action = EmailAction(tuple(recipients), subject, body)
+    approval_error = _approval_error(
+        action,
+        "Email was not sent because the approval UI is unavailable.",
+        "Email was not sent because approval was declined.",
+        "Email was not sent because approval timed out.",
+    )
+    if approval_error:
+        return approval_error
     try:
-        message = MIMEText(body)
-        message["to"] = ", ".join(recipients)
-        message["subject"] = subject
+        message = MIMEText(action.body)
+        message["to"] = ", ".join(action.recipients)
+        message["subject"] = action.subject
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
         if build is None:
             return "Google integration dependencies are not installed."
         build("gmail", "v1", credentials=get_google_credentials()).users().messages().send(
             userId="me", body={"raw": raw}
         ).execute()
-        return f"Email sent to {', '.join(recipients)} — '{subject}'."
+        return f"Email sent to {', '.join(action.recipients)} — '{action.subject}'."
     except Exception:
         return "I couldn't send the email. Check Google credentials and permissions."
 

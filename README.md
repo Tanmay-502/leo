@@ -63,11 +63,11 @@ TTS provider; it does not use a separate mock chat backend.
 
 ## Configuration
 
-Edit `.env` to change `LEO_OLLAMA_MODEL`, `LEO_DB_PATH`, `LEO_MIC_INDEX`, `LEO_WHISPER_MODEL`, `LEO_TTS_PROVIDER` (`offline` or `edge`), speech voice/rate, history limits, and Google credential paths. Use `python -c "import sounddevice as sd; print(sd.query_devices())"` to identify a microphone.
+Edit `.env` to change `LEO_OLLAMA_MODEL`, `LEO_DB_PATH`, `LEO_MIC_INDEX`, `LEO_WHISPER_MODEL`, `LEO_TTS_PROVIDER` (`offline` or `edge`), speech voice/rate, history limits, approval timeout (1–3600 seconds; default 120), and Google credential paths. Use `python -c "import sounddevice as sd; print(sd.query_devices())"` to identify a microphone.
 
 ## Google setup
 
-Create an OAuth Desktop application in Google Cloud Console, enable Calendar and Gmail APIs, and download the client file as `credentials.json` (or set `LEO_GOOGLE_CREDENTIALS`). Leo creates `token.json` after the first browser login. These files are private and ignored by Git. Calendar writes and Gmail sending should only be used after Leo repeats the requested details and you confirm.
+Create an OAuth Desktop application in Google Cloud Console, enable Calendar and Gmail APIs, and download the client file as `credentials.json` (or set `LEO_GOOGLE_CREDENTIALS`). Leo creates `token.json` after the first browser login. These files are private and ignored by Git. The desktop UI requires explicit confirmation in a Leo approval dialog before sending email or creating a calendar event. Read-only Calendar and Gmail tools do not prompt. Text and terminal voice modes have no approval dialog and fail closed for these write actions.
 
 ## Testing and troubleshooting
 

@@ -17,6 +17,13 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 from typing import Any, Callable
 
+from core.approval import (
+    ApprovalRequest,
+    CalendarEventAction,
+    EmailAction,
+    register_approval_handler,
+    unregister_approval_handler,
+)
 from core.config import settings
 from core.memory import (
     clear_conversation,
@@ -92,6 +99,9 @@ class LeoDesktopApp:
         self.events: queue.Queue[UiEvent] = queue.Queue()
         self.stop_event = threading.Event()
         self.worker: threading.Thread | None = None
+        self._approval_lock = threading.Lock()
+        self._pending_approvals: set[ApprovalRequest] = set()
+        self._approval_handler = self._request_approval
         self.graph: Any = None
         self._poll_after_id: str | None = None
         self._orb_after_id: str | None = None
@@ -278,6 +288,8 @@ class LeoDesktopApp:
                 elif event.kind == "error":
                     self._set_state("error", str(event.value))
                     messagebox.showerror("Leo", str(event.value), parent=self.root)
+                elif event.kind == "approval_request":
+                    self._show_approval_dialog(event.value)
                 elif event.kind == "ready":
                     self._set_state("idle", "Ready when you are")
         except queue.Empty:
@@ -290,6 +302,175 @@ class LeoDesktopApp:
             return
         self.worker = threading.Thread(target=task, daemon=True)
         self.worker.start()
+
+    def _request_approval(self, request: ApprovalRequest) -> None:
+        with self._approval_lock:
+            if self.stop_event.is_set():
+                request.fail()
+                return
+            self._pending_approvals.add(request)
+        try:
+            self.events.put(UiEvent("approval_request", request))
+        except Exception:
+            with self._approval_lock:
+                self._pending_approvals.discard(request)
+            raise
+
+    def _finish_approval(
+        self,
+        request: ApprovalRequest,
+        approved: bool,
+        *,
+        unavailable: bool = False,
+        timed_out: bool = False,
+    ) -> None:
+        if unavailable:
+            request.fail()
+        elif timed_out:
+            request.expire()
+        else:
+            request.resolve(approved)
+        with self._approval_lock:
+            self._pending_approvals.discard(request)
+
+    def _show_approval_dialog(self, request: ApprovalRequest) -> None:
+        if request.is_resolved:
+            with self._approval_lock:
+                self._pending_approvals.discard(request)
+            return
+
+        action = request.action
+        if isinstance(action, EmailAction):
+            title = "Confirm email"
+            fields = (
+                ("Operation", "Send email"),
+                ("Recipient", ", ".join(action.recipients)),
+                ("Subject", action.subject),
+            )
+        elif isinstance(action, CalendarEventAction):
+            title = "Confirm calendar event"
+            fields = (
+                ("Operation", "Create calendar event"),
+                ("Title", action.title),
+                ("Starts", action.start_time),
+                ("Ends", action.end_time),
+                ("Attendees", ", ".join(action.attendees) or "None"),
+            )
+        else:
+            self._finish_approval(request, False, unavailable=True)
+            return
+
+        if self.stop_event.is_set():
+            self._finish_approval(request, False, unavailable=True)
+            return
+
+        dialog: tk.Toplevel | None = None
+        timeout_after_id: str | None = None
+
+        def respond(approved: bool, *, timed_out: bool = False) -> None:
+            self._finish_approval(request, approved, timed_out=timed_out)
+            if dialog is not None:
+                if timeout_after_id is not None:
+                    try:
+                        dialog.after_cancel(timeout_after_id)
+                    except tk.TclError:
+                        pass
+                try:
+                    dialog.destroy()
+                except tk.TclError:
+                    pass
+
+        try:
+            dialog = tk.Toplevel(self.root)
+            dialog.title(title)
+            dialog.transient(self.root)
+            dialog.geometry("560x500")
+            dialog.minsize(480, 360)
+            dialog.configure(bg=BG)
+            dialog.protocol("WM_DELETE_WINDOW", lambda: respond(False))
+            dialog.bind("<Escape>", lambda _: respond(False))
+
+            content = tk.Frame(dialog, bg=BG)
+            content.pack(fill="both", expand=True, padx=22, pady=18)
+            tk.Label(
+                content,
+                text="Review this exact action before it is completed:",
+                bg=BG,
+                fg=TEXT,
+                font=("Segoe UI", 11, "bold"),
+                anchor="w",
+            ).pack(fill="x", pady=(0, 12))
+            for label, value in fields:
+                tk.Label(
+                    content,
+                    text=f"{label}: {value}",
+                    bg=BG,
+                    fg=TEXT,
+                    font=("Segoe UI", 10),
+                    anchor="w",
+                    justify="left",
+                    wraplength=500,
+                ).pack(fill="x", pady=3)
+            if isinstance(action, EmailAction):
+                tk.Label(
+                    content,
+                    text="Message preview:",
+                    bg=BG,
+                    fg=MUTED,
+                    font=("Segoe UI", 9, "bold"),
+                    anchor="w",
+                ).pack(fill="x", pady=(12, 4))
+                preview_frame = tk.Frame(content, bg=BG)
+                preview_frame.pack(fill="both", expand=True)
+                message = tk.Text(
+                    preview_frame,
+                    height=10,
+                    wrap="word",
+                    bg=PANEL,
+                    fg=TEXT,
+                    relief="flat",
+                    padx=10,
+                    pady=8,
+                )
+                message.pack(side="left", fill="both", expand=True)
+                scrollbar = ttk.Scrollbar(
+                    preview_frame, command=message.yview
+                )
+                scrollbar.pack(side="right", fill="y")
+                message.configure(yscrollcommand=scrollbar.set)
+                message.insert("1.0", action.body)
+                message.configure(state="disabled")
+
+            buttons = tk.Frame(content, bg=BG)
+            buttons.pack(fill="x", pady=(16, 0))
+            tk.Button(
+                buttons,
+                text="Cancel",
+                command=lambda: respond(False),
+            ).pack(side="right", padx=(8, 0))
+            tk.Button(
+                buttons,
+                text="Confirm",
+                command=lambda: respond(True),
+            ).pack(side="right")
+            dialog.grab_set()
+            timeout_after_id = dialog.after(
+                max(1, math.ceil(request.remaining_seconds * 1000)),
+                lambda: respond(False, timed_out=True),
+            )
+        except Exception:
+            self._finish_approval(request, False, unavailable=True)
+            if dialog is not None:
+                try:
+                    dialog.destroy()
+                except tk.TclError:
+                    pass
+            try:
+                self._set_state(
+                    "error", "Approval dialog unavailable; action was not performed."
+                )
+            except tk.TclError:
+                pass
 
     def _get_graph(self) -> Any:
         if self.graph is None:
@@ -412,7 +593,15 @@ class LeoDesktopApp:
         )
 
     def shutdown(self) -> None:
+        if self.stop_event.is_set():
+            return
         self.stop_event.set()
+        unregister_approval_handler(self._approval_handler)
+        with self._approval_lock:
+            pending = tuple(self._pending_approvals)
+            self._pending_approvals.clear()
+        for request in pending:
+            request.fail()
         for after_id in (self._poll_after_id, self._orb_after_id):
             if after_id is not None:
                 try:
@@ -431,8 +620,12 @@ def run_desktop_app() -> None:
     from core import agent  # noqa: F401
 
     root = tk.Tk()
-    LeoDesktopApp(root)
-    root.mainloop()
+    app = LeoDesktopApp(root)
+    try:
+        register_approval_handler(app._approval_handler)
+        root.mainloop()
+    finally:
+        app.shutdown()
 
 
 def _run_floating_ui() -> None:
