@@ -12,6 +12,26 @@ def test_settings_are_configurable():
     assert settings.history_limit == 5
 
 
+def test_ollama_keep_alive_defaults_to_five_minutes():
+    settings = Settings.from_env({})
+    assert settings.ollama_keep_alive == "5m"
+
+
+def test_ollama_keep_alive_accepts_custom_values():
+    assert Settings.from_env({"LEO_OLLAMA_KEEP_ALIVE": "300"}).ollama_keep_alive == 300
+    assert Settings.from_env({"LEO_OLLAMA_KEEP_ALIVE": "1h30m"}).ollama_keep_alive == "1h30m"
+    assert Settings.from_env({"LEO_OLLAMA_KEEP_ALIVE": "30S"}).ollama_keep_alive == "30s"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "0", "-1", "forever", "5 minutes", "-5m", "0m"],
+)
+def test_ollama_keep_alive_rejects_invalid_values(value):
+    with pytest.raises(ValueError, match="LEO_OLLAMA_KEEP_ALIVE"):
+        Settings.from_env({"LEO_OLLAMA_KEEP_ALIVE": value})
+
+
 def test_approval_timeout_is_configurable_and_bounded():
     settings = Settings.from_env({"LEO_APPROVAL_TIMEOUT_SECONDS": "30"})
     assert settings.approval_timeout_seconds == 30

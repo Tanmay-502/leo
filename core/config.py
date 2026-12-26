@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,6 +11,10 @@ from dotenv import load_dotenv
 
 DEFAULT_APPROVAL_TIMEOUT_SECONDS = 120
 MAX_APPROVAL_TIMEOUT_SECONDS = 3600
+DEFAULT_OLLAMA_KEEP_ALIVE = "5m"
+OLLAMA_KEEP_ALIVE_RE = re.compile(
+    r"^(?:(?:[1-9]\d*)(?:ms|us|ns|h|m|s))+$"
+)
 
 
 def _int_env(name: str, default: int) -> int:
@@ -22,10 +27,33 @@ def _int_env(name: str, default: int) -> int:
         raise ValueError(f"{name} must be an integer") from exc
 
 
+def _ollama_keep_alive_env(value: str | None) -> int | str:
+    raw = DEFAULT_OLLAMA_KEEP_ALIVE if value is None else value.strip()
+    if raw == "":
+        raise ValueError(
+            "LEO_OLLAMA_KEEP_ALIVE must be a positive duration "
+            "(for example '5m', '300', or '1h30m')."
+        )
+    if raw.isdigit():
+        seconds = int(raw)
+        if seconds > 0:
+            return seconds
+    else:
+        normalized = raw.lower()
+        if OLLAMA_KEEP_ALIVE_RE.fullmatch(normalized):
+            return normalized
+    raise ValueError(
+        "LEO_OLLAMA_KEEP_ALIVE must be a positive finite duration "
+        "(for example '5m', '300', or '1h30m'); '0', '-1', and "
+        "indefinite retention are not allowed."
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     model: str
     ollama_url: str
+    ollama_keep_alive: int | str
     db_path: Path
     mic_index: int | None
     whisper_model: str
@@ -66,6 +94,9 @@ class Settings:
         return cls(
             model=values.get("LEO_OLLAMA_MODEL", "llama3.2"),
             ollama_url=values.get("LEO_OLLAMA_URL", "http://127.0.0.1:11434"),
+            ollama_keep_alive=_ollama_keep_alive_env(
+                values.get("LEO_OLLAMA_KEEP_ALIVE")
+            ),
             db_path=db_path,
             mic_index=mic_index,
             whisper_model=values.get("LEO_WHISPER_MODEL", "small"),
