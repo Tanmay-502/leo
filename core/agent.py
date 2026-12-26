@@ -30,6 +30,17 @@ def record_diagnostic(context: str, exc: BaseException) -> None:
         pass
 
 
+def _create_ollama_llm(ChatOllama: Any):
+    """Create the reusable Ollama chat model with LEO's generation settings."""
+    return ChatOllama(
+        model=settings.model,
+        base_url=settings.ollama_url,
+        keep_alive=settings.ollama_keep_alive,
+        temperature=0,
+        num_predict=150,
+    )
+
+
 def build_leo():
     """Build and compile the LangGraph brain, or raise an actionable setup error."""
     required_packages = (
@@ -62,10 +73,7 @@ def build_leo():
         ) from exc
 
     try:
-        llm = ChatOllama(
-            model=settings.model, base_url=settings.ollama_url,
-            temperature=0, num_predict=150,
-        )
+        llm = _create_ollama_llm(ChatOllama)
         llm_with_tools = llm.bind_tools(ALL_TOOLS)
     except Exception as exc:
         record_diagnostic("Ollama initialization", exc)
