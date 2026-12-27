@@ -10,7 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from core.config import MAX_TOOL_LOOP_LIMIT, settings
+from core.inference import (
+    ChatMessage,
+    InferenceRequest,
+    InferenceResponse,
+    ToolCall,
+    ToolDefinition,
+)
 from core.memory import get_all_facts, init_db, save_fact, save_message, load_recent_history
+from core.providers import create_inference_provider
 
 SYSTEM_PROMPT = (
     "You are Leo, a concise personal voice assistant. Answer ordinary questions "
@@ -345,6 +353,88 @@ def _sanitize_tool_json_response(content: Any) -> str:
     return remainder
 
 
+def _inference_messages(messages: list[Any]) -> list[ChatMessage]:
+    role_map = {
+        "system": "system",
+        "human": "user",
+        "user": "user",
+        "ai": "assistant",
+        "assistant": "assistant",
+        "tool": "tool",
+    }
+    converted = []
+    for message in messages:
+        role = getattr(message, "type", None)
+        if role is None and isinstance(message, dict):
+            role = message.get("role")
+        normalized_role = role_map.get(role)
+        if normalized_role is None:
+            raise ValueError("Unsupported conversation message role")
+
+        raw_calls = getattr(message, "tool_calls", None)
+        if raw_calls is None and isinstance(message, dict):
+            raw_calls = message.get("tool_calls", ())
+        calls = []
+        for call in raw_calls or ():
+            if (
+                isinstance(call, dict)
+                and isinstance(call.get("name"), str)
+                and isinstance(call.get("id"), str)
+                and isinstance(call.get("args"), dict)
+            ):
+                calls.append(
+                    ToolCall(
+                        id=call["id"],
+                        name=call["name"],
+                        arguments=call["args"],
+                    )
+                )
+
+        tool_call_id = getattr(message, "tool_call_id", None)
+        if tool_call_id is None and isinstance(message, dict):
+            tool_call_id = message.get("tool_call_id")
+        name = getattr(message, "name", None)
+        if name is None and isinstance(message, dict):
+            name = message.get("name")
+        converted.append(
+            ChatMessage(
+                role=normalized_role,
+                content=_message_text(message),
+                tool_calls=calls,
+                tool_call_id=tool_call_id if isinstance(tool_call_id, str) else None,
+                name=name if isinstance(name, str) else None,
+            )
+        )
+    return converted
+
+
+def _tool_definitions(tools: list[Any]) -> list[ToolDefinition]:
+    return [
+        ToolDefinition(
+            name=tool.name,
+            description=tool.description or "",
+            json_schema=tool.get_input_schema().model_json_schema(),
+        )
+        for tool in tools
+    ]
+
+
+def _ai_message(response: InferenceResponse) -> Any:
+    from langchain_core.messages import AIMessage
+
+    return AIMessage(
+        content=response.content,
+        tool_calls=[
+            {
+                "name": call.name,
+                "args": dict(call.arguments),
+                "id": call.id,
+            }
+            for call in response.tool_calls
+        ],
+    )
+
+
 def record_diagnostic(context: str, exc: BaseException) -> None:
     """Write local diagnostics without exposing credentials or environment values."""
     path = Path(os.getenv("LEO_LOG_PATH", "leo.log")).expanduser()
@@ -354,17 +444,6 @@ def record_diagnostic(context: str, exc: BaseException) -> None:
             traceback.print_exception(type(exc), exc, exc.__traceback__, file=log)
     except OSError:
         pass
-
-
-def _create_ollama_llm(ChatOllama: Any):
-    """Create the reusable Ollama chat model with LEO's generation settings."""
-    return ChatOllama(
-        model=settings.model,
-        base_url=settings.ollama_url,
-        keep_alive=settings.ollama_keep_alive,
-        temperature=0,
-        num_predict=150,
-    )
 
 
 def build_leo():
@@ -381,7 +460,6 @@ def build_leo():
         import importlib
         from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
         from langchain_core.runnables.config import RunnableConfig
-        from langchain_ollama import ChatOllama
         from langgraph.graph import START, MessagesState, StateGraph
         from langgraph.prebuilt import ToolNode, tools_condition
         from core.tools import ALL_TOOLS
@@ -403,9 +481,14 @@ def build_leo():
         ) from exc
 
     try:
-        llm = _create_ollama_llm(ChatOllama)
+        provider = create_inference_provider()
     except Exception as exc:
         record_diagnostic("Ollama initialization", exc)
+        if not _module_available(importlib, "langchain_ollama"):
+            raise RuntimeError(
+                "Missing Python package 'langchain-ollama'. Run "
+                "'.\\venv\\Scripts\\python.exe -m pip install -r requirements.txt'."
+            ) from exc
         raise RuntimeError(
             f"LangGraph/Ollama initialization failed for model '{settings.model}': "
             f"{exc}. Verify Ollama is running at {settings.ollama_url} and that "
@@ -440,8 +523,19 @@ def build_leo():
         )
         selected_tools = _select_tools(_last_user_text(state_messages), ALL_TOOLS)
         try:
-            model = llm.bind_tools(selected_tools) if selected_tools else llm
-            response = model.invoke(messages)
+            request = InferenceRequest(
+                messages=_inference_messages(messages),
+                tools=_tool_definitions(selected_tools),
+                temperature=0.0,
+                max_output_tokens=150,
+            )
+            provider_response = provider.invoke(request)
+            if provider_response.invalid_tool_calls:
+                response = AIMessage(
+                    content="Leo couldn't safely use that tool request. Please rephrase."
+                )
+            else:
+                response = _ai_message(provider_response)
         except Exception as exc:
             record_diagnostic("Ollama request", exc)
             detail = str(exc)

@@ -1,13 +1,14 @@
 from types import SimpleNamespace
 
 import pytest
+from httpx import ReadTimeout
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
 from core import agent
 from core import tools as leo_tools
+from core.inference import InferenceResponse, ToolCall
 from core.agent import (
-    _create_ollama_llm,
     _select_tools,
     clean_response,
     is_greeting,
@@ -24,60 +25,44 @@ def test_agent_helpers(monkeypatch):
     assert saved == ["I like tea"]
 
 
-def test_chat_ollama_receives_keep_alive(monkeypatch):
-    monkeypatch.setattr(
-        agent,
-        "settings",
-        type(
-            "Settings",
-            (),
-            {
-                "model": "llama3.2",
-                "ollama_url": "http://127.0.0.1:11434",
-                "ollama_keep_alive": "10m",
-            },
-        )(),
-    )
-    calls = []
-
-    class FakeChatOllama:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-
-    _create_ollama_llm(FakeChatOllama)
-
-    assert calls == [
-        {
-            "model": "llama3.2",
-            "base_url": "http://127.0.0.1:11434",
-            "keep_alive": "10m",
-            "temperature": 0,
-            "num_predict": 150,
-        }
-    ]
-
-
 def _build_fake_graph(monkeypatch, responses, registered_tools, tool_loop_limit=4):
-    class FakeLLM:
+    class FakeProvider:
         def __init__(self):
             self.bound_tool_names = []
             self.invocations = 0
+            self.requests = []
 
-        def bind_tools(self, selected):
-            self.bound_tool_names.append([item.name for item in selected])
-            return self
-
-        def invoke(self, messages):
+        def invoke(self, request):
+            self.requests.append(request)
+            if request.tools:
+                self.bound_tool_names.append([item.name for item in request.tools])
             response = responses[self.invocations]
             self.invocations += 1
             if callable(response):
                 response = response()
             if isinstance(response, BaseException):
                 raise response
-            return response
+            if isinstance(response, InferenceResponse):
+                return response
+            return InferenceResponse(
+                content=response.content,
+                tool_calls=[
+                    ToolCall(
+                        id=call.get("id", ""),
+                        name=call.get("name", ""),
+                        arguments=call.get("args", {}),
+                    )
+                    for call in getattr(response, "tool_calls", [])
+                ],
+                invalid_tool_calls=(
+                    ["malformed structured tool call"]
+                    if getattr(response, "invalid_tool_calls", [])
+                    else []
+                ),
+            )
 
-    fake_llm = FakeLLM()
-    monkeypatch.setattr(agent, "_create_ollama_llm", lambda _: fake_llm)
+    fake_provider = FakeProvider()
+    monkeypatch.setattr(agent, "create_inference_provider", lambda: fake_provider)
     monkeypatch.setattr(agent, "get_all_facts", lambda: [])
     monkeypatch.setattr(agent, "record_diagnostic", lambda *args: None)
     monkeypatch.setattr(leo_tools, "ALL_TOOLS", registered_tools)
@@ -92,7 +77,7 @@ def _build_fake_graph(monkeypatch, responses, registered_tools, tool_loop_limit=
             tool_loop_limit=tool_loop_limit,
         ),
     )
-    return agent.build_leo(), fake_llm
+    return agent.build_leo(), fake_provider
 
 
 def _tool_call(name, args, call_id="call-1"):
@@ -100,6 +85,36 @@ def _tool_call(name, args, call_id="call-1"):
         content="",
         tool_calls=[{"name": name, "args": args, "id": call_id}],
     )
+
+
+def test_provider_request_preserves_system_prompt_history_and_saved_facts(monkeypatch):
+    graph, fake_provider = _build_fake_graph(
+        monkeypatch,
+        [AIMessage(content="You prefer green tea.")],
+        leo_tools.ALL_TOOLS,
+    )
+    fact = "The user prefers green tea."
+    monkeypatch.setattr(agent, "get_all_facts", lambda: [fact])
+
+    graph.invoke(
+        {
+            "messages": [
+                {"role": "user", "content": "Please remember my tea preference."},
+                {"role": "assistant", "content": "I will remember that."},
+                {"role": "user", "content": "What tea do I prefer?"},
+            ]
+        }
+    )
+
+    messages = fake_provider.requests[0].messages
+    assert messages[0].role == "system"
+    assert messages[0].content == f"{agent.SYSTEM_PROMPT} Known facts: {fact}"
+    assert [(message.role, message.content) for message in messages[1:]] == [
+        ("user", "Please remember my tea preference."),
+        ("assistant", "I will remember that."),
+        ("user", "What tea do I prefer?"),
+    ]
+    assert fake_provider.bound_tool_names == []
 
 
 def test_normal_arithmetic_and_technical_requests_do_not_bind_tools(monkeypatch):
@@ -249,6 +264,13 @@ def test_explicit_calendar_lookup_binds_only_check_calendar(monkeypatch):
     })
 
     assert calls == ["tomorrow"]
+    assert fake_llm.requests[0].messages[-1].role == "user"
+    assert fake_llm.requests[0].messages[-1].content == (
+        "Find my calendar events for tomorrow."
+    )
+    assert [item.name for item in fake_llm.requests[0].tools] == ["check_calendar"]
+    assert fake_llm.requests[0].temperature == 0.0
+    assert fake_llm.requests[0].max_output_tokens == 150
     assert fake_llm.bound_tool_names
     assert all(names == ["check_calendar"] for names in fake_llm.bound_tool_names)
     assert result["messages"][-1].content == "No meetings tomorrow."
@@ -529,3 +551,19 @@ def test_model_and_tool_errors_return_safe_graph_responses(monkeypatch):
 
     assert any(message.type == "tool" for message in result["messages"])
     assert "Cannot connect to Ollama" in result["messages"][-1].content
+
+
+def test_provider_timeout_uses_existing_safe_error_path(monkeypatch):
+    graph, fake_provider = _build_fake_graph(
+        monkeypatch,
+        [ReadTimeout("request timed out")],
+        leo_tools.ALL_TOOLS,
+    )
+
+    result = graph.invoke(
+        {"messages": [{"role": "user", "content": "Explain a local setting."}]}
+    )
+
+    assert fake_provider.bound_tool_names == []
+    assert "Leo couldn't complete the request." in result["messages"][-1].content
+    assert "request timed out" not in result["messages"][-1].content
