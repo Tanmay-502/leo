@@ -86,14 +86,11 @@ def test_ollama_factory_defaults_to_configured_local_provider(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("credential_error", "message"),
-    [
-        (None, "Groq API key is not configured"),
-        (RuntimeError("secret-token"), "Secure Windows Credential Manager"),
-    ],
+    ("cloud_enabled", "message"),
+    [(False, "Cloud inference is disabled"), (True, "H3.3")],
 )
-def test_groq_provider_fails_closed_without_secure_credentials(
-    monkeypatch, credential_error, message
+def test_groq_factory_fails_closed_without_loading_credentials_or_sdk(
+    monkeypatch, cloud_enabled, message
 ):
     from core import credentials
 
@@ -101,27 +98,24 @@ def test_groq_provider_fails_closed_without_secure_credentials(
         "core.config.settings",
         SimpleNamespace(
             inference_provider="groq",
-            cloud_enabled=True,
-            model="llama3.2",
-            ollama_url="http://127.0.0.1:11434",
-            ollama_keep_alive="5m",
+            cloud_enabled=cloud_enabled,
         ),
     )
-
-    def get_key():
-        if credential_error is not None:
-            raise credentials.CredentialStoreUnavailable(str(credential_error))
-        return None
-
-    monkeypatch.setattr(credentials, "get_groq_api_key", get_key)
-
-    with pytest.raises(ProviderUnavailableError, match=message) as raised:
+    monkeypatch.setattr(
+        credentials,
+        "get_groq_api_key",
+        lambda: pytest.fail("Groq factory must not read credentials before H3.3"),
+    )
+    groq_module = ModuleType("langchain_groq")
+    groq_module.ChatGroq = lambda **kwargs: pytest.fail(
+        "Groq factory must not create a client before H3.3"
+    )
+    monkeypatch.setitem(sys.modules, "langchain_groq", groq_module)
+    with pytest.raises(ProviderUnavailableError, match=message):
         create_inference_provider()
 
-    assert "secret-token" not in str(raised.value)
 
-
-def test_groq_selection_never_falls_back_or_sends_inference(monkeypatch):
+def test_groq_factory_never_falls_back_to_ollama(monkeypatch):
     from core import credentials
 
     monkeypatch.setattr(
@@ -134,22 +128,18 @@ def test_groq_selection_never_falls_back_or_sends_inference(monkeypatch):
             ollama_keep_alive="5m",
         ),
     )
-    secret = "test-groq-key"
-    monkeypatch.setattr(credentials, "get_groq_api_key", lambda: secret)
-
-    with pytest.raises(ProviderUnavailableError, match="no request was sent") as raised:
+    monkeypatch.setattr(
+        credentials,
+        "get_groq_api_key",
+        lambda: pytest.fail("Groq factory must not read credentials before H3.3"),
+    )
+    ollama_module = ModuleType("langchain_ollama")
+    ollama_module.ChatOllama = lambda **kwargs: pytest.fail(
+        "Groq selection must not fall back to Ollama"
+    )
+    monkeypatch.setitem(sys.modules, "langchain_ollama", ollama_module)
+    with pytest.raises(ProviderUnavailableError, match="H3.3"):
         create_inference_provider()
-
-    assert secret not in str(raised.value)
-    traceback = raised.value.__traceback__
-    factory_frame_seen = False
-    while traceback is not None:
-        if traceback.tb_frame.f_code.co_name == "create_inference_provider":
-            factory_frame_seen = True
-            assert "api_key" not in traceback.tb_frame.f_locals
-            assert secret not in traceback.tb_frame.f_locals.values()
-        traceback = traceback.tb_next
-    assert factory_frame_seen
 
 
 def test_ollama_converts_messages_tools_and_structured_response():

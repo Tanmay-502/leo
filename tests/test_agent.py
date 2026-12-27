@@ -8,6 +8,14 @@ from langchain_core.tools import tool
 from core import agent
 from core import tools as leo_tools
 from core.inference import InferenceResponse, ToolCall
+from core.inference_errors import (
+    InferenceAuthenticationError,
+    InferenceConnectionError,
+    InferenceInvalidRequestError,
+    InferenceRateLimitError,
+    InferenceServiceError,
+    InferenceTimeoutError,
+)
 from core.agent import (
     _select_tools,
     clean_response,
@@ -569,6 +577,45 @@ def test_provider_timeout_uses_existing_safe_error_path(monkeypatch):
     assert "request timed out" not in result["messages"][-1].content
 
 
+@pytest.mark.parametrize(
+    ("error_type", "safe_message"),
+    [
+        (InferenceTimeoutError, "Groq request timed out"),
+        (InferenceConnectionError, "couldn't connect to Groq"),
+        (InferenceAuthenticationError, "Windows Credential Manager"),
+        (InferenceRateLimitError, "rate limit or quota"),
+        (InferenceInvalidRequestError, "LEO_GROQ_MODEL"),
+        (InferenceServiceError, "No automatic retry or provider fallback"),
+    ],
+)
+def test_normalized_groq_errors_are_actionable_without_raw_details(
+    monkeypatch, error_type, safe_message
+):
+    secret = "synthetic-provider-secret"
+    failure = error_type("groq", f"unsafe provider detail {secret}")
+    graph, _ = _build_fake_graph(
+        monkeypatch,
+        [failure],
+        leo_tools.ALL_TOOLS,
+    )
+    diagnostics = []
+    monkeypatch.setattr(
+        agent,
+        "record_diagnostic",
+        lambda context, exc: diagnostics.append((context, str(exc))),
+    )
+
+    result = graph.invoke(
+        {"messages": [{"role": "user", "content": "Explain a local setting."}]}
+    )
+
+    response = result["messages"][-1].content
+    assert safe_message in response
+    assert secret not in response
+    assert diagnostics
+    assert all(secret not in detail for _, detail in diagnostics)
+
+
 def test_cloud_provider_initialization_does_not_log_or_expose_secrets(
     monkeypatch,
 ):
@@ -589,13 +636,15 @@ def test_cloud_provider_initialization_does_not_log_or_expose_secrets(
         lambda context, exc: diagnostics.append((context, str(exc))),
     )
 
-    def fail_to_read_key():
-        raise credentials.CredentialStoreUnavailable(secret)
-
-    monkeypatch.setattr(credentials, "get_groq_api_key", fail_to_read_key)
+    monkeypatch.setattr(
+        credentials,
+        "get_groq_api_key",
+        lambda: pytest.fail("Groq factory must not read credentials before H3.3"),
+    )
 
     with pytest.raises(RuntimeError) as raised:
         agent.build_leo()
 
+    assert "H3.3" in str(raised.value)
     assert secret not in str(raised.value)
     assert all(secret not in message for _, message in diagnostics)

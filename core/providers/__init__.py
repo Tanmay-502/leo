@@ -28,22 +28,8 @@ def create_inference_provider() -> InferenceProvider:
         raise ProviderUnavailableError("The configured inference provider is invalid.")
     if not getattr(settings, "cloud_enabled", False):
         raise ProviderUnavailableError("Cloud inference is disabled.")
-
-    from core.credentials import CredentialStoreUnavailable, get_groq_api_key
-
-    try:
-        api_key = get_groq_api_key()
-    except CredentialStoreUnavailable:
-        raise ProviderUnavailableError(
-            "Secure Windows Credential Manager is unavailable; Groq is disabled."
-        ) from None
-    if api_key is None:
-        raise ProviderUnavailableError(
-            "Groq API key is not configured in Windows Credential Manager."
-        )
-    del api_key
     raise ProviderUnavailableError(
-        "Groq inference is not available in H3.1; no request was sent."
+        "Groq inference is not enabled until H3.3 consent and context isolation."
     )
 
 

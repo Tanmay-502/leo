@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from core.config import Settings
+from core.config import DEFAULT_GROQ_MODEL, Settings
 from core import tools
 
 
@@ -34,6 +34,15 @@ def test_groq_provider_requires_explicit_cloud_enablement():
     )
     assert settings.inference_provider == "groq"
     assert settings.cloud_enabled is True
+    assert settings.groq_model == DEFAULT_GROQ_MODEL
+
+
+def test_groq_model_is_configurable_and_must_not_be_blank():
+    settings = Settings.from_env({"LEO_GROQ_MODEL": "custom-model"})
+    assert settings.groq_model == "custom-model"
+
+    with pytest.raises(ValueError, match="LEO_GROQ_MODEL"):
+        Settings.from_env({"LEO_GROQ_MODEL": "  "})
 
 
 @pytest.mark.parametrize("value", ["", "yes", "on", "2"])

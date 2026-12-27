@@ -17,6 +17,15 @@ from core.inference import (
     ToolCall,
     ToolDefinition,
 )
+from core.inference_errors import (
+    InferenceAuthenticationError,
+    InferenceConnectionError,
+    InferenceError,
+    InferenceInvalidRequestError,
+    InferenceRateLimitError,
+    InferenceServiceError,
+    InferenceTimeoutError,
+)
 from core.memory import get_all_facts, init_db, save_fact, save_message, load_recent_history
 from core.providers import create_inference_provider
 
@@ -446,6 +455,45 @@ def record_diagnostic(context: str, exc: BaseException) -> None:
         pass
 
 
+def _inference_error_message(exc: InferenceError) -> str:
+    if isinstance(exc, InferenceTimeoutError):
+        return (
+            f"{exc.provider.capitalize()} request timed out. "
+            "No automatic retry or provider fallback was attempted."
+        )
+    if isinstance(exc, InferenceConnectionError):
+        return (
+            f"Leo couldn't connect to {exc.provider.capitalize()}. "
+            "Check your internet connection; no automatic retry or provider "
+            "fallback was attempted."
+        )
+    if isinstance(exc, InferenceAuthenticationError):
+        if exc.provider == "groq":
+            return (
+                "Groq rejected its stored credentials or request permissions. "
+                "Verify the API key in Windows Credential Manager."
+            )
+        return f"{exc.provider.capitalize()} rejected authentication or permission."
+    if isinstance(exc, InferenceRateLimitError):
+        return (
+            f"{exc.provider.capitalize()} rate limit or quota was reached. "
+            "No automatic retry was attempted."
+        )
+    if isinstance(exc, InferenceInvalidRequestError):
+        if exc.provider == "groq":
+            return (
+                "Groq rejected the selected model or request. Check "
+                "LEO_GROQ_MODEL and the model's current API support."
+            )
+        return f"{exc.provider.capitalize()} rejected the request or model."
+    if isinstance(exc, InferenceServiceError):
+        return (
+            f"{exc.provider.capitalize()} is temporarily unable to process "
+            "the request. No automatic retry or provider fallback was attempted."
+        )
+    return "Leo couldn't complete the request."
+
+
 def build_leo():
     """Build and compile the LangGraph brain, or raise an actionable setup error."""
     if not _valid_tool_loop_limit(getattr(settings, "tool_loop_limit", None)):
@@ -539,6 +587,19 @@ def build_leo():
                 )
             else:
                 response = _ai_message(provider_response)
+        except InferenceError as exc:
+            message = _inference_error_message(exc)
+            record_diagnostic(
+                f"{exc.provider} request",
+                InferenceError(exc.provider, message),
+            )
+            return {
+                "messages": [
+                    AIMessage(content=f"{message} See leo.log for local diagnostics.")
+                ],
+                "selected_tool_names": [tool.name for tool in selected_tools],
+                "tool_iterations": iterations,
+            }
         except Exception as exc:
             record_diagnostic("Ollama request", exc)
             detail = str(exc)

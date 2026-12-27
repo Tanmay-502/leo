@@ -15,6 +15,7 @@ DEFAULT_TOOL_LOOP_LIMIT = 4
 MAX_TOOL_LOOP_LIMIT = 10
 DEFAULT_OLLAMA_KEEP_ALIVE = "5m"
 DEFAULT_INFERENCE_PROVIDER = "ollama"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 SUPPORTED_INFERENCE_PROVIDERS = frozenset({"ollama", "groq"})
 OLLAMA_KEEP_ALIVE_RE = re.compile(
     r"^(?:(?:[1-9]\d*)(?:ms|us|ns|h|m|s))+$"
@@ -69,6 +70,7 @@ class Settings:
     inference_provider: str
     cloud_enabled: bool
     model: str
+    groq_model: str
     ollama_url: str
     ollama_keep_alive: int | str
     db_path: Path
@@ -102,6 +104,9 @@ class Settings:
             raise ValueError(
                 "LEO_CLOUD_ENABLED must be true to select the Groq provider"
             )
+        groq_model = values.get("LEO_GROQ_MODEL", DEFAULT_GROQ_MODEL).strip()
+        if not groq_model:
+            raise ValueError("LEO_GROQ_MODEL must be a non-empty model ID")
         db_path = Path(values.get("LEO_DB_PATH", "leo.db")).expanduser()
         mic_value = values.get("LEO_MIC_INDEX")
         mic_index = int(mic_value) if mic_value else None
@@ -140,6 +145,7 @@ class Settings:
             inference_provider=inference_provider,
             cloud_enabled=cloud_enabled,
             model=values.get("LEO_OLLAMA_MODEL", "llama3.2"),
+            groq_model=groq_model,
             ollama_url=values.get("LEO_OLLAMA_URL", "http://127.0.0.1:11434"),
             ollama_keep_alive=_ollama_keep_alive_env(
                 values.get("LEO_OLLAMA_KEEP_ALIVE")
