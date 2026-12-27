@@ -567,3 +567,35 @@ def test_provider_timeout_uses_existing_safe_error_path(monkeypatch):
     assert fake_provider.bound_tool_names == []
     assert "Leo couldn't complete the request." in result["messages"][-1].content
     assert "request timed out" not in result["messages"][-1].content
+
+
+def test_cloud_provider_initialization_does_not_log_or_expose_secrets(
+    monkeypatch,
+):
+    from core import credentials
+
+    secret = "test-secret-not-for-logs"
+    diagnostics = []
+    settings = SimpleNamespace(
+        inference_provider="groq",
+        cloud_enabled=True,
+        tool_loop_limit=4,
+    )
+    monkeypatch.setattr(agent, "settings", settings)
+    monkeypatch.setattr("core.config.settings", settings)
+    monkeypatch.setattr(
+        agent,
+        "record_diagnostic",
+        lambda context, exc: diagnostics.append((context, str(exc))),
+    )
+
+    def fail_to_read_key():
+        raise credentials.CredentialStoreUnavailable(secret)
+
+    monkeypatch.setattr(credentials, "get_groq_api_key", fail_to_read_key)
+
+    with pytest.raises(RuntimeError) as raised:
+        agent.build_leo()
+
+    assert secret not in str(raised.value)
+    assert all(secret not in message for _, message in diagnostics)

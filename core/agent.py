@@ -483,7 +483,10 @@ def build_leo():
     try:
         provider = create_inference_provider()
     except Exception as exc:
-        record_diagnostic("Ollama initialization", exc)
+        provider_name = getattr(settings, "inference_provider", "ollama")
+        record_diagnostic(f"{provider_name} initialization", exc)
+        if provider_name != "ollama":
+            raise RuntimeError(str(exc)) from None
         if not _module_available(importlib, "langchain_ollama"):
             raise RuntimeError(
                 "Missing Python package 'langchain-ollama'. Run "

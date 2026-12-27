@@ -14,6 +14,8 @@ MAX_APPROVAL_TIMEOUT_SECONDS = 3600
 DEFAULT_TOOL_LOOP_LIMIT = 4
 MAX_TOOL_LOOP_LIMIT = 10
 DEFAULT_OLLAMA_KEEP_ALIVE = "5m"
+DEFAULT_INFERENCE_PROVIDER = "ollama"
+SUPPORTED_INFERENCE_PROVIDERS = frozenset({"ollama", "groq"})
 OLLAMA_KEEP_ALIVE_RE = re.compile(
     r"^(?:(?:[1-9]\d*)(?:ms|us|ns|h|m|s))+$"
 )
@@ -27,6 +29,17 @@ def _int_env(name: str, default: int) -> int:
         return int(value)
     except ValueError as exc:
         raise ValueError(f"{name} must be an integer") from exc
+
+
+def _bool_env(value: str | None, name: str, default: bool) -> bool:
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"true", "1"}:
+        return True
+    if normalized in {"false", "0"}:
+        return False
+    raise ValueError(f"{name} must be true or false")
 
 
 def _ollama_keep_alive_env(value: str | None) -> int | str:
@@ -53,6 +66,8 @@ def _ollama_keep_alive_env(value: str | None) -> int | str:
 
 @dataclass(frozen=True)
 class Settings:
+    inference_provider: str
+    cloud_enabled: bool
     model: str
     ollama_url: str
     ollama_keep_alive: int | str
@@ -73,6 +88,20 @@ class Settings:
         values = os.environ if env is None else env
         if env is None:
             load_dotenv()
+        inference_provider = values.get(
+            "LEO_INFERENCE_PROVIDER", DEFAULT_INFERENCE_PROVIDER
+        ).strip().lower()
+        if inference_provider not in SUPPORTED_INFERENCE_PROVIDERS:
+            raise ValueError(
+                "LEO_INFERENCE_PROVIDER must be one of: ollama, groq"
+            )
+        cloud_enabled = _bool_env(
+            values.get("LEO_CLOUD_ENABLED"), "LEO_CLOUD_ENABLED", False
+        )
+        if inference_provider == "groq" and not cloud_enabled:
+            raise ValueError(
+                "LEO_CLOUD_ENABLED must be true to select the Groq provider"
+            )
         db_path = Path(values.get("LEO_DB_PATH", "leo.db")).expanduser()
         mic_value = values.get("LEO_MIC_INDEX")
         mic_index = int(mic_value) if mic_value else None
@@ -108,6 +137,8 @@ class Settings:
                 f"{MAX_APPROVAL_TIMEOUT_SECONDS}"
             )
         return cls(
+            inference_provider=inference_provider,
+            cloud_enabled=cloud_enabled,
             model=values.get("LEO_OLLAMA_MODEL", "llama3.2"),
             ollama_url=values.get("LEO_OLLAMA_URL", "http://127.0.0.1:11434"),
             ollama_keep_alive=_ollama_keep_alive_env(
