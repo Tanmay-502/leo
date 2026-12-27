@@ -12,6 +12,36 @@ def test_settings_are_configurable():
     assert settings.history_limit == 5
 
 
+def test_inference_provider_defaults_to_local_ollama_with_cloud_disabled():
+    settings = Settings.from_env({})
+
+    assert settings.inference_provider == "ollama"
+    assert settings.cloud_enabled is False
+
+
+@pytest.mark.parametrize("value", ["", "openai", "Ollama cloud"])
+def test_inference_provider_rejects_unknown_or_unavailable_values(value):
+    with pytest.raises(ValueError, match="LEO_INFERENCE_PROVIDER"):
+        Settings.from_env({"LEO_INFERENCE_PROVIDER": value})
+
+
+def test_groq_provider_requires_explicit_cloud_enablement():
+    with pytest.raises(ValueError, match="LEO_CLOUD_ENABLED"):
+        Settings.from_env({"LEO_INFERENCE_PROVIDER": "groq"})
+
+    settings = Settings.from_env(
+        {"LEO_INFERENCE_PROVIDER": "GROQ", "LEO_CLOUD_ENABLED": "true"}
+    )
+    assert settings.inference_provider == "groq"
+    assert settings.cloud_enabled is True
+
+
+@pytest.mark.parametrize("value", ["", "yes", "on", "2"])
+def test_cloud_enablement_rejects_ambiguous_values(value):
+    with pytest.raises(ValueError, match="LEO_CLOUD_ENABLED"):
+        Settings.from_env({"LEO_CLOUD_ENABLED": value})
+
+
 def test_tool_loop_limit_defaults_and_accepts_bounds():
     assert Settings.from_env({}).tool_loop_limit == 4
     assert Settings.from_env({"LEO_TOOL_LOOP_LIMIT": "1"}).tool_loop_limit == 1
