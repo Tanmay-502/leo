@@ -12,6 +12,28 @@ def test_settings_are_configurable():
     assert settings.history_limit == 5
 
 
+def test_tool_loop_limit_defaults_and_accepts_bounds():
+    assert Settings.from_env({}).tool_loop_limit == 4
+    assert Settings.from_env({"LEO_TOOL_LOOP_LIMIT": "1"}).tool_loop_limit == 1
+    assert Settings.from_env({"LEO_TOOL_LOOP_LIMIT": "10"}).tool_loop_limit == 10
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0",
+        "-1",
+        "11",
+        "1000000000000000000000000000000000000000000000",
+        "many",
+        "1.5",
+    ],
+)
+def test_tool_loop_limit_rejects_values_outside_integer_range(value):
+    with pytest.raises(ValueError, match="LEO_TOOL_LOOP_LIMIT"):
+        Settings.from_env({"LEO_TOOL_LOOP_LIMIT": value})
+
+
 def test_ollama_keep_alive_defaults_to_five_minutes():
     settings = Settings.from_env({})
     assert settings.ollama_keep_alive == "5m"
