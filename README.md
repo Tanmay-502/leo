@@ -63,9 +63,11 @@ TTS provider; it does not use a separate mock chat backend.
 
 ## Configuration
 
-Edit `.env` to change `LEO_OLLAMA_MODEL`, `LEO_OLLAMA_URL`, `LEO_OLLAMA_KEEP_ALIVE` (finite Ollama duration, default `5m`), `LEO_DB_PATH`, `LEO_MIC_INDEX`, `LEO_WHISPER_MODEL`, `LEO_TTS_PROVIDER` (`offline` or `edge`), speech voice/rate, history limits, approval timeout (1–3600 seconds; default 120), and Google credential paths. Use `python -c "import sounddevice as sd; print(sd.query_devices())"` to identify a microphone.
+Edit `.env` to change `LEO_OLLAMA_MODEL`, `LEO_OLLAMA_URL`, `LEO_OLLAMA_KEEP_ALIVE` (finite Ollama duration, default `5m`), `LEO_TOOL_LOOP_LIMIT` (1–10 tool calls per request, default `4`), `LEO_DB_PATH`, `LEO_MIC_INDEX`, `LEO_WHISPER_MODEL`, `LEO_TTS_PROVIDER` (`offline` or `edge`), speech voice/rate, history limits, approval timeout (1–3600 seconds; default 120), and Google credential paths. Use `python -c "import sounddevice as sd; print(sd.query_devices())"` to identify a microphone.
 
 `LEO_OLLAMA_KEEP_ALIVE` accepts positive integer seconds or finite Ollama duration strings such as `300`, `5m`, `1h30m`, or `30s`. `0`, `-1`, blank values, and indefinite retention are not accepted. The setting retains the selected Ollama model in memory for the configured duration after generation; it does not preload a model during startup and does not force model unloading.
+
+Leo uses an unbound model for ordinary conversation. Registered tools are bound only when a deterministic intent rule recognizes an explicit supported request; ambiguous or unsupported requests stay on the normal conversation path. Routing is intentionally conservative and English phrase-based, so rephrase unsupported live-data requests explicitly. Tool-call names and arguments are checked against the selected registered tool schemas, and `LEO_TOOL_LOOP_LIMIT` bounds tool executions per request.
 
 ## Google setup
 

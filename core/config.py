@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 
 DEFAULT_APPROVAL_TIMEOUT_SECONDS = 120
 MAX_APPROVAL_TIMEOUT_SECONDS = 3600
+DEFAULT_TOOL_LOOP_LIMIT = 4
+MAX_TOOL_LOOP_LIMIT = 10
 DEFAULT_OLLAMA_KEEP_ALIVE = "5m"
 OLLAMA_KEEP_ALIVE_RE = re.compile(
     r"^(?:(?:[1-9]\d*)(?:ms|us|ns|h|m|s))+$"
@@ -77,9 +79,23 @@ class Settings:
         history_limit = int(values.get("LEO_HISTORY_LIMIT", "12"))
         if history_limit < 1:
             raise ValueError("LEO_HISTORY_LIMIT must be positive")
-        tool_loop_limit = int(values.get("LEO_TOOL_LOOP_LIMIT", "4"))
-        if tool_loop_limit < 1:
-            raise ValueError("LEO_TOOL_LOOP_LIMIT must be positive")
+        raw_tool_loop_limit = values.get("LEO_TOOL_LOOP_LIMIT")
+        try:
+            tool_loop_limit = (
+                DEFAULT_TOOL_LOOP_LIMIT
+                if raw_tool_loop_limit is None
+                else int(raw_tool_loop_limit)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "LEO_TOOL_LOOP_LIMIT must be an integer between 1 and "
+                f"{MAX_TOOL_LOOP_LIMIT}"
+            ) from exc
+        if not 1 <= tool_loop_limit <= MAX_TOOL_LOOP_LIMIT:
+            raise ValueError(
+                "LEO_TOOL_LOOP_LIMIT must be between 1 and "
+                f"{MAX_TOOL_LOOP_LIMIT}"
+            )
         approval_timeout_seconds = int(
             values.get(
                 "LEO_APPROVAL_TIMEOUT_SECONDS",
